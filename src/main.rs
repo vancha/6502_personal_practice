@@ -1,11 +1,11 @@
 //https://www.masswerk.at/6502/6502_instruction_set.html#INX
 use crate::{
     AddressingMode::{Accumulator, *},
-    Mnemonic::*,
+    //Instruction::Label,
+    Mnemonic::*
 };
-use std::collections::HashMap;
-use std::path::Path;
 use std::sync::LazyLock;
+use std::{collections::HashMap};
 
 const OPCODE_SIZE: u8 = 1;
 
@@ -158,7 +158,7 @@ static OPCODE_MAP: LazyLock<HashMap<(Mnemonic, AddressingMode), u8>> = LazyLock:
         //PLA
         ((Mnemonic::PLA, AddressingMode::Implied), 0x68),
         //PLP
-        ((Mnemonic::PLP, AddressingMode::Implied), 0x028),
+        ((Mnemonic::PLP, AddressingMode::Implied), 0x28),
         //ROL
         ((Mnemonic::ROL, AddressingMode::Accumulator), 0x2A),
         ((Mnemonic::ROL, AddressingMode::ZeroPage), 0x26),
@@ -213,7 +213,7 @@ static OPCODE_MAP: LazyLock<HashMap<(Mnemonic, AddressingMode), u8>> = LazyLock:
         //TSX
         ((Mnemonic::TSX, AddressingMode::Implied), 0xBA),
         //TXA
-        ((Mnemonic::SEI, AddressingMode::Implied), 0x78),
+        ((Mnemonic::TXA, AddressingMode::Implied), 0x78),
         //TXS
         ((Mnemonic::TXS, AddressingMode::Implied), 0x9A),
         //TYA
@@ -367,12 +367,18 @@ impl Operand {
     fn from_word(input: u16) -> Self {
         Operand::Word(input)
     }
-    
+
     fn to_bytes(&self) -> Vec<u8> {
         match self {
             Operand::Byte(value) => vec![*value],
             Operand::Word(value) => value.to_le_bytes().to_vec(),
             Operand::RelativeLabel(_) | Operand::AbsoluteLabel(_) => panic!("We can not turn Relative addresses into bytes before calculating their actual locations."),
+        }
+    }
+    fn is_undetermined(&self) -> bool {
+        match self {
+            Operand::AbsoluteLabel(_) | Operand::RelativeLabel(_) => true,
+            _ => false,
         }
     }
 }
@@ -406,9 +412,9 @@ impl AddressingMode {
     fn operand_size(&self) -> u8 {
         match &self {
             Implied | Accumulator => 0,
-            Immediate | ZeroPage | ZeroPageX | ZeroPageY | Relative | IndexedIndirect | IndirectIndexed => 1,
+            Immediate | ZeroPage | ZeroPageX | ZeroPageY | Relative | IndexedIndirect
+            | IndirectIndexed => 1,
             Absolute | AbsoluteXIndexed | AbsoluteYIndexed | Indirect => 2,
-
         }
     }
 }
@@ -418,25 +424,20 @@ struct Operation {
     mnemonic: Mnemonic,
     opcode: u8,
     addressing_mode: AddressingMode,
-    size: u8,
     operand: Option<Operand>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Instruction {
-    Label(String),
+    //Label(String),
     Operation(Operation),
 }
 
 impl Instruction {
-    fn size(&self)-> u8 {
+    fn size(&self) -> u8 {
         match self {
-            Instruction::Label(_) => 0,
-            //Instruction::RelativeLabel(_) => 1,
-            //Instruction::AbsoluteLabel(_) => 2,
-            Instruction::Operation(operation) => {
-                operation.size()
-            },
+            //Instruction::Label(_) => 0,
+            Instruction::Operation(operation) => operation.size(),
         }
     }
 }
@@ -452,7 +453,6 @@ impl Operation {
             mnemonic,
             opcode,
             addressing_mode,
-            size: 0,
             operand,
         }
     }
@@ -464,25 +464,15 @@ impl Operation {
 #[derive(Debug)]
 struct Assembler {
     source: String,
-    parsed_source: Vec<Instruction>,
+    parsed_source: Vec<Operation>,
 }
 
 impl Assembler {
-    fn new(file_name: &Path) -> Self {
-        Assembler {
-            source: std::fs::read_to_string(file_name).unwrap(),
-            parsed_source: vec![],
-        }
-    }
-
     fn from_string(file_contents: String) -> Self {
         Assembler {
             source: file_contents,
             parsed_source: vec![],
         }
-    }
-    fn parse_operand(_operand: &str) -> AddressingMode {
-        AddressingMode::Absolute
     }
 
     ///splits into a first and optional second component for further parsing @todo: should panic when invalid
@@ -502,12 +492,27 @@ impl Assembler {
     //turns the source code into a vec of Instructions that all have a known size in bytes
     //this is the *first* pass, to be followed by a second pass that turns this into a list of
     //bytes with the correct memory locations
-    fn first_pass(&mut self) -> Vec<Instruction> {
-        for  line in self
-            .source
-            .lines()
-            .filter(|line| !line.is_empty())
-        {
+    /*
+       UPDATE!
+       I understand the idea of a two-pass assembler better now. This is what i should have done:
+       in the first pass, i detect if a line contains either a label or an operation (with optional operand),
+       but *during* this first pass i could have kept track of the current positions i'm in in memory
+       (because knowing the operation and operand means knowing how many bytes are taken up in memory),
+       and i could have returned not only the vec of instructions, but *also* a hashmap with the memory locations of every label!
+
+       the end result is that the first pass does the calculation of instruction sizes and keeps track of label locations,
+       and the second pass just updates the eventual addresses that still need a value (for example relative addresses or the ones using a label name as argument)
+
+    */
+    fn first_pass(&mut self) -> (Vec<Operation>, HashMap<String, usize>) {
+        //we need to keep track of where we are in memory, so that we can store the location of every label
+        let mut current_memory_cell = 0;
+        //and we also need to store the location of every label to store the location of every label.. o.o
+        let mut label_locations_in_memory: HashMap<String, usize> = HashMap::new();
+
+        //lets read the assembly code line by line, filtering out the empty strings
+        for line in self.source.lines().filter(|line| !line.is_empty()) {
+            //if the current line does *not* look like a label, try and parse it
             if !Assembler::looks_like_label(line) {
                 let (mnemonic, source) = match Assembler::split_line(line.to_string()) {
                     (mnemonic, Some(source)) => (mnemonic, Some(source)),
@@ -529,10 +534,9 @@ impl Assembler {
                             }
                             //indexed zero-page paterns can look like this: $80,X (maybe technicall
                             //also like $8, X?)
-                            [b'$', _, _, b',', b'X'] => (
-                                ZeroPageX,
-                                Some(Operand::from_ascii_byte(&source[1..3]))
-                            ),
+                            [b'$', _, _, b',', b'X'] => {
+                                (ZeroPageX, Some(Operand::from_ascii_byte(&source[1..3])))
+                            }
                             [b'$', _, _, b',', b'Y'] => {
                                 (ZeroPageY, Some(Operand::from_ascii_byte(&source[1..3])))
                             }
@@ -586,20 +590,15 @@ impl Assembler {
                             //A label can be BOTH :S
                             _ => {
                                 //lets see what we support:
-                                if Mnemonic::supports_addressing_mode(mnemonic, &AddressingMode::Relative) {
-                                    (
-                                        Relative,
-                                        Some(Operand::RelativeLabel(source.to_string()))
-                                    )
-
-                                } else if Mnemonic::supports_addressing_mode(mnemonic, &AddressingMode::Absolute) {
-
-                                     (
-                                        Absolute,
-                                        Some(Operand::AbsoluteLabel(source.to_string()))
-                                    )
+                                if Mnemonic::supports_addressing_mode(mnemonic, &Relative) {
+                                    (Relative, Some(Operand::RelativeLabel(source.to_string())))
+                                } else if Mnemonic::supports_addressing_mode(mnemonic, &Absolute) {
+                                    (Absolute, Some(Operand::AbsoluteLabel(source.to_string())))
                                 } else {
-                                    panic!("{:?} seems to have an operand i cannot quite decode: {:?}",mnemonic, source)
+                                    panic!(
+                                        "{:?} seems to have an operand i cannot quite decode: {:?}",
+                                        mnemonic, source
+                                    )
                                 }
                             }
                         }
@@ -611,37 +610,61 @@ impl Assembler {
                     Some(value) => *value,
                     None => panic!("Sorry, no opcode exists for {:?}", (mnemonic, address_mode)),
                 };
+                let operation =
+                    Operation::new(mnemonic, address_mode, opcode, operand);
 
-                //This part, i'm not so sure about..
-                self.parsed_source
-                    .push(Instruction::Operation(Operation::new(
-                        mnemonic,
-                        address_mode,
-                        opcode,
-                        operand,
-                    )));
+                current_memory_cell += &operation.size();
+                self.parsed_source.push(operation);
             } else {
-                //println!("LABEL: {:?}", line);
-                self.parsed_source.push(Instruction::Label(line.to_string()));
+                //here, if it *does* look like a label, add it to our map of label locations.
+                println!(
+                    "this line looks like a label: {}, and we are currently at memory locaiton {}",
+                    line.to_string(),
+                    current_memory_cell
+                );
+                label_locations_in_memory.insert(line.to_string(), current_memory_cell as usize);
+                //self.parsed_source
+                //    .push(Instruction::Label(line.to_string()));
             }
         }
-        self.parsed_source.clone()
+        println!(
+            "now in our first pass we have a hashy map that looks like so: {:?}",
+            label_locations_in_memory
+        );
+        (self.parsed_source.clone(), label_locations_in_memory)
     }
 
-    fn second_pass(&self, instructions: Vec<Instruction> ) -> Vec<u8> {
-        //our instruction can be operations or labels
-        for instruction in instructions {
-            println!("{:?} is {:?} bytes in size", instruction, instruction.size());
+    fn second_pass(&self, operations: Vec<Operation>, label_locations: HashMap<String,usize>) -> Vec<u8> {
+        let mut result = vec![];
+        for operation in operations {
+            result.push(operation.opcode);
+            //if there is an operand, we can check if it still needs resolving, or if we can push it to the result as is.
+            match operation.operand {
+                //this stores the *distance* to the label, 
+                 Some(Operand::RelativeLabel(label))  => {
+                    //this points to the length including the opcode, but we want to add one for the operand were about to add
+                    let currentLocation: isize = (result.len() +1).try_into().unwrap();
+                    let targetLocation = &label_locations.get(format!("{}:",label).as_str()).unwrap();
+                    let offset = (**targetLocation as isize - currentLocation) as u8;
+                    result.push(offset);
+                    //please fix this aweful code.. at least it works..
+                },
+                Some(Operand::AbsoluteLabel(_label))  => {
+                    todo!("Absolute stuff doesn't work")
+                    //println!("should not be printed at all, we don't actually use any absolute thingies");
+                },
+               Some(operand) => { 
+                    result.extend(operand.to_bytes());
+                }
+                _ => {}
+                
+            }
         }
-        
-        vec![]
+        result
     }
 }
 
 fn main() {
-    //should assemble into "A9 2A 85 80 E8"
-    //let contents = String::from("LDA #$2A\nSTA $80\nINX");
-
     //Should assemble into (0600: starting point on skilldrick emulator) a2 08 ca 8e 00 02 e0 03 d0 f8 8e 01 02 00
     let contents = String::from(
         "   LDX #$08
@@ -655,13 +678,12 @@ decrement:
 ",
     );
 
-    println!("The input to this program is the following: {:?}", contents);
     let mut parser = Assembler::from_string(contents);
-    let first_pass_result = parser.first_pass();
-    let lil_bytes = parser.second_pass(first_pass_result);
-    //for operation in first_pass_result {
-    //println!("{:?}",operation);
-    //}
+    let (instructions, label_locations) = parser.first_pass();
+    let bytes = parser.second_pass(instructions, label_locations);
+    for val in bytes {
+        print!(" {:02x} ", val);
+    }
 }
 
 #[cfg(test)]
