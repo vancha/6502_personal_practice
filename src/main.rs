@@ -2,10 +2,10 @@
 use crate::{
     AddressingMode::{Accumulator, *},
     //Instruction::Label,
-    Mnemonic::*
+    Mnemonic::*,
 };
+use std::collections::HashMap;
 use std::sync::LazyLock;
-use std::{collections::HashMap};
 
 const OPCODE_SIZE: u8 = 1;
 
@@ -135,11 +135,11 @@ static OPCODE_MAP: LazyLock<HashMap<(Mnemonic, AddressingMode), u8>> = LazyLock:
         ((Mnemonic::LDY, AddressingMode::Absolute), 0xAC),
         ((Mnemonic::LDY, AddressingMode::AbsoluteXIndexed), 0xBC),
         //LSR
-        ((Mnemonic::LSR, AddressingMode::Immediate), 0x4A),
+        ((Mnemonic::LSR, AddressingMode::Accumulator), 0x4A),
         ((Mnemonic::LSR, AddressingMode::ZeroPage), 0x46),
         ((Mnemonic::LSR, AddressingMode::ZeroPageX), 0x56),
         ((Mnemonic::LSR, AddressingMode::Absolute), 0x4E),
-        ((Mnemonic::LSR, AddressingMode::AbsoluteYIndexed), 0x5E),
+        ((Mnemonic::LSR, AddressingMode::AbsoluteXIndexed), 0x5E),
         //NOP
         ((Mnemonic::NOP, AddressingMode::Implied), 0xEA),
         //ORA
@@ -376,10 +376,7 @@ impl Operand {
         }
     }
     fn is_undetermined(&self) -> bool {
-        match self {
-            Operand::AbsoluteLabel(_) | Operand::RelativeLabel(_) => true,
-            _ => false,
-        }
+        matches!(self, Operand::AbsoluteLabel(_) | Operand::RelativeLabel(_))
     }
 }
 
@@ -425,21 +422,6 @@ struct Operation {
     opcode: u8,
     addressing_mode: AddressingMode,
     operand: Option<Operand>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Instruction {
-    //Label(String),
-    Operation(Operation),
-}
-
-impl Instruction {
-    fn size(&self) -> u8 {
-        match self {
-            //Instruction::Label(_) => 0,
-            Instruction::Operation(operation) => operation.size(),
-        }
-    }
 }
 
 impl Operation {
@@ -610,8 +592,7 @@ impl Assembler {
                     Some(value) => *value,
                     None => panic!("Sorry, no opcode exists for {:?}", (mnemonic, address_mode)),
                 };
-                let operation =
-                    Operation::new(mnemonic, address_mode, opcode, operand);
+                let operation = Operation::new(mnemonic, address_mode, opcode, operand);
 
                 current_memory_cell += &operation.size();
                 self.parsed_source.push(operation);
@@ -619,7 +600,7 @@ impl Assembler {
                 //here, if it *does* look like a label, add it to our map of label locations.
                 println!(
                     "this line looks like a label: {}, and we are currently at memory locaiton {}",
-                    line.to_string(),
+                    line,
                     current_memory_cell
                 );
                 label_locations_in_memory.insert(line.to_string(), current_memory_cell as usize);
@@ -634,30 +615,34 @@ impl Assembler {
         (self.parsed_source.clone(), label_locations_in_memory)
     }
 
-    fn second_pass(&self, operations: Vec<Operation>, label_locations: HashMap<String,usize>) -> Vec<u8> {
+    fn second_pass(
+        &self,
+        operations: Vec<Operation>,
+        label_locations: HashMap<String, usize>,
+    ) -> Vec<u8> {
         let mut result = vec![];
         for operation in operations {
             result.push(operation.opcode);
             //if there is an operand, we can check if it still needs resolving, or if we can push it to the result as is.
             match operation.operand {
-                //this stores the *distance* to the label, 
-                 Some(Operand::RelativeLabel(label))  => {
+                //this stores the *distance* to the label,
+                Some(Operand::RelativeLabel(label)) => {
                     //this points to the length including the opcode, but we want to add one for the operand were about to add
-                    let currentLocation: isize = (result.len() +1).try_into().unwrap();
-                    let targetLocation = &label_locations.get(format!("{}:",label).as_str()).unwrap();
-                    let offset = (**targetLocation as isize - currentLocation) as u8;
+                    let current_location: isize = (result.len() + 1).try_into().unwrap();
+                    let target_location =
+                        &label_locations.get(format!("{}:", label).as_str()).unwrap();
+                    let offset = (**target_location as isize - current_location) as u8;
                     result.push(offset);
                     //please fix this aweful code.. at least it works..
-                },
-                Some(Operand::AbsoluteLabel(_label))  => {
-                    todo!("Absolute stuff doesn't work")
+                }
+                Some(Operand::AbsoluteLabel(label)) => {
+                    todo!("Absolute stuff doesn't work for label: {}",label)
                     //println!("should not be printed at all, we don't actually use any absolute thingies");
-                },
-               Some(operand) => { 
+                }
+                Some(operand) => {
                     result.extend(operand.to_bytes());
                 }
                 _ => {}
-                
             }
         }
         result
@@ -666,17 +651,16 @@ impl Assembler {
 
 fn main() {
     //Should assemble into (0600: starting point on skilldrick emulator) a2 08 ca 8e 00 02 e0 03 d0 f8 8e 01 02 00
-    let contents = String::from(
-        "   LDX #$08
-decrement:
-    DEX
-    STX $0200
-    CPX #$03
-    BNE decrement
-    STX $0201
-    BRK
-",
-    );
+    let contents = String::from("
+    lda #6
+    lsr A
+    bcc even
+    lda #0
+    brk
+even:
+    lda #1
+    brk");
+    
 
     let mut parser = Assembler::from_string(contents);
     let (instructions, label_locations) = parser.first_pass();
@@ -692,32 +676,9 @@ mod tests {
     use crate::AddressingMode::{Absolute, AbsoluteXIndexed, IndirectIndexed, ZeroPageX};
 
     #[test]
-    fn decodes_single_line() {
-        assert_eq!(
-            Assembler::from_string(String::from("")).first_pass(),
-            vec![]
-        );
-    }
-
-    /*#[test]
-    fn strips_comments() {
-
-        Assembler::from_string(String::from("")).first_pass(),
-        todo!("This will remove all the comments fromt he source text")
-    }*/
-
-    #[test]
-    fn parses_labels() {
-        assert_eq!(
-            Assembler::from_string(String::from("")).first_pass(),
-            vec![]
-        );
-    }
-
-    #[test]
-    fn does_branching() {
-        //Should assemble into (0600: starting point on skilldrick emulator) a2 08 ca 8e 00 02 e0 03 d0 f8 8e 01 02 00
-        let input = "   LDX #$08
+    fn actually_works() {
+        let contents = String::from(
+            "   LDX #$08
 decrement:
     DEX
     STX $0200
@@ -725,9 +686,40 @@ decrement:
     BNE decrement
     STX $0201
     BRK
-";
-        let assembler = Assembler::from_string(input.to_string()).first_pass();
+",
+        );
+
+        let mut parser = Assembler::from_string(contents);
+        let (instructions, label_locations) = parser.first_pass();
+        assert_eq!(
+            parser.second_pass(instructions, label_locations),
+            vec![
+                0xa2, 0x08, 0xca, 0x8e, 0x00, 0x02, 0xe0, 0x03, 0xd0, 0xf8, 0x8e, 0x01, 0x02, 0x00
+            ]
+        );
     }
+    #[test]
+    fn another_test() {
+        let contents = String::from("
+    lda #6
+    lsr A
+    bcc even
+    lda #0
+    brk
+even:
+    lda #1
+    brk");
+    let mut parser = Assembler::from_string(contents);
+        let (instructions, label_locations) = parser.first_pass();
+        assert_eq!(
+            parser.second_pass(instructions, label_locations),
+            vec![
+                0xa9,0x06,0x4a,0x90,0x03,0xa9,0x00,0x00,0xa9,0x01,0x00
+            ]
+    );
+    
+    }
+
     fn detects_addressing_modes() {
         let immediate = String::from("LDA #$2A");
         let zeropage = String::from("LDA $80");
