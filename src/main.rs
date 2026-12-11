@@ -360,23 +360,15 @@ enum Operand {
 }
 
 impl Operand {
-    fn from_ascii_byte(input: &str) -> Self {
+    fn from_str(input: &str) -> Self {
         Operand::Byte(u8::from_str_radix(input, 16).unwrap())
     }
-
-    fn from_word(input: u16) -> Self {
-        Operand::Word(input)
-    }
-
     fn to_bytes(&self) -> Vec<u8> {
         match self {
             Operand::Byte(value) => vec![*value],
             Operand::Word(value) => value.to_le_bytes().to_vec(),
             Operand::RelativeLabel(_) | Operand::AbsoluteLabel(_) => panic!("We can not turn Relative addresses into bytes before calculating their actual locations."),
         }
-    }
-    fn is_undetermined(&self) -> bool {
-        matches!(self, Operand::AbsoluteLabel(_) | Operand::RelativeLabel(_))
     }
 }
 
@@ -509,18 +501,21 @@ impl Assembler {
                         match source.as_bytes() {
                             [b'A'] => (Accumulator, None),
                             [b'#', b'$', _, _] => {
-                                (Immediate, Some(Operand::from_ascii_byte(&source[2..4])))
+                                (Immediate, Some(Operand::from_str(&source[2..])))
+                            }
+                            [b'#', _, _] | [b'#', _] => {
+                                (Immediate, Some(Operand::from_str(&source[1..])))
                             }
                             [b'$', _, _] => {
-                                (ZeroPage, Some(Operand::from_ascii_byte(&source[1..3])))
+                                (ZeroPage, Some(Operand::from_str(&source[1..])))
                             }
                             //indexed zero-page paterns can look like this: $80,X (maybe technicall
                             //also like $8, X?)
                             [b'$', _, _, b',', b'X'] => {
-                                (ZeroPageX, Some(Operand::from_ascii_byte(&source[1..3])))
+                                (ZeroPageX, Some(Operand::from_str(&source[1..3])))
                             }
                             [b'$', _, _, b',', b'Y'] => {
-                                (ZeroPageY, Some(Operand::from_ascii_byte(&source[1..3])))
+                                (ZeroPageY, Some(Operand::from_str(&source[1..3])))
                             }
                             [b'$', _, _, _, _] => match mnemonic {
                                 BCC | BCS | BEQ | BMI | BNE | BPL | BVC | BVS => (
@@ -597,21 +592,9 @@ impl Assembler {
                 current_memory_cell += &operation.size();
                 self.parsed_source.push(operation);
             } else {
-                //here, if it *does* look like a label, add it to our map of label locations.
-                println!(
-                    "this line looks like a label: {}, and we are currently at memory locaiton {}",
-                    line,
-                    current_memory_cell
-                );
                 label_locations_in_memory.insert(line.to_string(), current_memory_cell as usize);
-                //self.parsed_source
-                //    .push(Instruction::Label(line.to_string()));
             }
         }
-        println!(
-            "now in our first pass we have a hashy map that looks like so: {:?}",
-            label_locations_in_memory
-        );
         (self.parsed_source.clone(), label_locations_in_memory)
     }
 
@@ -624,7 +607,7 @@ impl Assembler {
         for operation in operations {
             result.push(operation.opcode);
             //if there is an operand, we can check if it still needs resolving, or if we can push it to the result as is.
-            match operation.operand {
+            match &operation.operand {
                 //this stores the *distance* to the label,
                 Some(Operand::RelativeLabel(label)) => {
                     //this points to the length including the opcode, but we want to add one for the operand were about to add
@@ -635,9 +618,10 @@ impl Assembler {
                     result.push(offset);
                     //please fix this aweful code.. at least it works..
                 }
+                //Do i need to know if this is a word in size or a byte? or is an absolute address always a word?
+                //also it seems this "label" thing refers to an operand..
                 Some(Operand::AbsoluteLabel(label)) => {
-                    todo!("Absolute stuff doesn't work for label: {}",label)
-                    //println!("should not be printed at all, we don't actually use any absolute thingies");
+                    panic!("Absolute stuff doesn't work, but likely it points to a label {} located at {:?}. note, this is the full operationg: {:?}",label, label_locations.get(label.as_str()), operation.clone())
                 }
                 Some(operand) => {
                     result.extend(operand.to_bytes());
@@ -651,7 +635,8 @@ impl Assembler {
 
 fn main() {
     //Should assemble into (0600: starting point on skilldrick emulator) a2 08 ca 8e 00 02 e0 03 d0 f8 8e 01 02 00
-    let contents = String::from("
+    let contents = String::from(
+        "
     lda #6
     lsr A
     bcc even
@@ -659,8 +644,8 @@ fn main() {
     brk
 even:
     lda #1
-    brk");
-    
+    brk",
+    );
 
     let mut parser = Assembler::from_string(contents);
     let (instructions, label_locations) = parser.first_pass();
@@ -700,7 +685,8 @@ decrement:
     }
     #[test]
     fn another_test() {
-        let contents = String::from("
+        let contents = String::from(
+            "
     lda #6
     lsr A
     bcc even
@@ -708,16 +694,14 @@ decrement:
     brk
 even:
     lda #1
-    brk");
-    let mut parser = Assembler::from_string(contents);
+    brk",
+        );
+        let mut parser = Assembler::from_string(contents);
         let (instructions, label_locations) = parser.first_pass();
         assert_eq!(
             parser.second_pass(instructions, label_locations),
-            vec![
-                0xa9,0x06,0x4a,0x90,0x03,0xa9,0x00,0x00,0xa9,0x01,0x00
-            ]
-    );
-    
+            vec![0xa9, 0x06, 0x4a, 0x90, 0x03, 0xa9, 0x00, 0x00, 0xa9, 0x01, 0x00]
+        );
     }
 
     fn detects_addressing_modes() {
