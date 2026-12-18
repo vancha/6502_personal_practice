@@ -214,7 +214,7 @@ static OPCODE_MAP: LazyLock<HashMap<(Mnemonic, AddressingMode), u8>> = LazyLock:
         //TSX
         ((TSX, Implied), 0xBA),
         //TXA
-        ((TXA, Implied), 0x78),
+        ((TXA, Implied), 0x8A),
         //TXS
         ((TXS, Implied), 0x9A),
         //TYA
@@ -282,7 +282,6 @@ pub enum Mnemonic {
     TYA,
     //This is going to be our fallback, should never be encountered and we should probably panic
     //when it does
-    INVALID,
 }
 
 impl Mnemonic {
@@ -344,11 +343,11 @@ impl Mnemonic {
             "TXA" => TXA,
             "TXS" => TXS,
             "TYA" => TYA,
-            &_ => panic!("this instruction looks invalid.."),
+            &_ => panic!("this instruction looks invalid: {mnemonic:?}"),
         }
     }
-    fn supports_addressing_mode(self, addressing_mode: &AddressingMode) -> bool {
-        OPCODE_MAP.contains_key(&(self, *addressing_mode))
+    fn supports_addressing_mode(self, addressing_mode: AddressingMode) -> bool {
+        OPCODE_MAP.contains_key(&(self, addressing_mode))
     }
 }
 
@@ -393,8 +392,8 @@ pub enum AddressingMode {
 }
 
 impl AddressingMode {
-    fn operand_size(&self) -> u8 {
-        match &self {
+    fn operand_size(self) -> u8 {
+        match self {
             Implied | Accumulator => 0,
             Immediate | ZeroPage | ZeroPageX | ZeroPageY | Relative | IndexedIndirect
             | IndirectIndexed => 1,
@@ -445,9 +444,9 @@ impl Assembler {
     }
 
     ///splits into a first and optional second component for further parsing @todo: should panic when invalid
-    fn split_line(input_line: String) -> (Mnemonic, Option<String>) {
+    fn split_line(input_line: &str) -> (Mnemonic, Option<String>) {
         match &input_line.trim_ascii().split_once(char::is_whitespace) {
-            None => (Mnemonic::from_str(input_line.as_str()), None),
+            None => (Mnemonic::from_str(input_line), None),
             Some((first, rest)) => {
                 let mnemonic = Mnemonic::from_str(first);
                 (mnemonic, Some(rest.to_string()))
@@ -455,7 +454,7 @@ impl Assembler {
         }
     }
     fn looks_like_label(input: &str) -> bool {
-        input.trim_ascii().ends_with(':')
+        input.ends_with(':')
     }
 
     //turns the source code into a vec of Instructions that all have a known size in bytes
@@ -480,10 +479,14 @@ impl Assembler {
         let mut label_locations_in_memory: HashMap<String, usize> = HashMap::new();
 
         //lets read the assembly code line by line, filtering out the empty strings
-        for line in self.source.lines().filter(|line| !line.is_empty()) {
+        for line in self.source.lines().map(str::trim_ascii).filter(|line| !line.is_empty()) {
             //if the current line does *not* look like a label, try and parse it
-            if !Assembler::looks_like_label(line) {
-                let (mnemonic, source) = match Assembler::split_line(line.to_string()) {
+            if Assembler::looks_like_label(line) {
+
+                label_locations_in_memory.insert(line.to_string(), current_memory_cell as usize);
+            } else {
+                
+                let (mnemonic, source) = match Assembler::split_line(line) {
                     (mnemonic, Some(source)) => (mnemonic, Some(source)),
                     (mnemonic, None) => (mnemonic, None),
                 };
@@ -562,15 +565,13 @@ impl Assembler {
                             //A label can be BOTH :S
                             _ => {
                                 //lets see what we support:
-                                if Mnemonic::supports_addressing_mode(mnemonic, &Relative) {
-                                    (Relative, Some(Operand::RelativeLabel(source.to_string())))
-                                } else if Mnemonic::supports_addressing_mode(mnemonic, &Absolute) {
-                                    (Absolute, Some(Operand::AbsoluteLabel(source.to_string())))
+                                if Mnemonic::supports_addressing_mode(mnemonic, Relative) {
+                                    (Relative, Some(Operand::RelativeLabel(source.clone())))
+                                } else if Mnemonic::supports_addressing_mode(mnemonic, Absolute) {
+                                    (Absolute, Some(Operand::AbsoluteLabel(source.clone())))
                                 } else {
                                     panic!(
-                                        "{:?} seems to have an operand i cannot quite decode: {:?}",
-                                        mnemonic, source
-                                    )
+                                        "{mnemonic:?} seems to have an operand i cannot quite decode: {source:?}")
                                 }
                             }
                         }
@@ -586,17 +587,15 @@ impl Assembler {
 
                 current_memory_cell += &operation.size();
                 self.parsed_source.push(operation);
-            } else {
-                label_locations_in_memory.insert(line.to_string(), current_memory_cell as usize);
             }
         }
         (self.parsed_source.clone(), label_locations_in_memory)
     }
 
     fn second_pass(
-        &self,
+        //&self,
         operations: Vec<Operation>,
-        label_locations: HashMap<String, usize>,
+        label_locations: &HashMap<String, usize>,
     ) -> Vec<u8> {
         let mut result = vec![];
         for operation in operations {
@@ -606,10 +605,23 @@ impl Assembler {
                 //this stores the *distance* to the label,
                 Some(Operand::RelativeLabel(label)) => {
                     //this points to the length including the opcode, but we want to add one for the operand were about to add
-                    let current_location: isize = (result.len() + 1).try_into().unwrap();
+                    let current_location: usize = (result.len() + 1).try_into().unwrap();
                     let target_location =
-                        &label_locations.get(format!("{}:", label).as_str()).unwrap();
-                    let offset = (**target_location as isize - current_location) as u8;
+                        &label_locations.get(format!("{label}:").as_str()).unwrap();
+                    //@TODO: this offset needs to actually be verified... if it does not fall
+                    //inside the range of -127 and +128, we should probably panic..
+                    /*let offset = match target_location < current_location  {
+                        //target comes before, negative offset
+                        true => {
+
+                        },
+                        //target comes after, positive offset
+                        false => {
+                            
+                        },
+
+                    };*/
+                    let offset = (**target_location  - current_location ) as u8;
                     result.push(offset);
                     //please fix this aweful code.. at least it works..
                 }
@@ -629,7 +641,7 @@ impl Assembler {
 }
 
 fn main() {
-    //Should assemble into (0600: starting point on skilldrick emulator) a2 08 ca 8e 00 02 e0 03 d0 f8 8e 01 02 00
+    //Sh assemble into (0600: starting point on skilldrick emulator) a2 08 ca 8e 00 02 e0 03 d0 f8 8e 01 02 00
     let contents = String::from(
         "
     lda #6
@@ -644,9 +656,9 @@ even:
 
     let mut parser = Assembler::from_string(contents);
     let (instructions, label_locations) = parser.first_pass();
-    let bytes = parser.second_pass(instructions, label_locations);
+    let bytes = Assembler::second_pass(instructions, &label_locations);
     for val in bytes {
-        print!(" {:02x} ", val);
+        print!(" {val:02x} ");
     }
 }
 
@@ -671,11 +683,14 @@ decrement:
 
         let mut parser = Assembler::from_string(contents);
         let (instructions, label_locations) = parser.first_pass();
-        assert_eq!(
-            parser.second_pass(instructions, label_locations),
-            vec![
+        let bytes = Assembler::second_pass(instructions, &label_locations);
+        let expectation =  vec![
                 0xa2, 0x08, 0xca, 0x8e, 0x00, 0x02, 0xe0, 0x03, 0xd0, 0xf8, 0x8e, 0x01, 0x02, 0x00
-            ]
+            ];
+        println!("{bytes:?},{expectation:?}");
+        assert_eq!(
+            bytes,
+            expectation
         );
     }
     #[test]
@@ -694,10 +709,55 @@ even:
         let mut parser = Assembler::from_string(contents);
         let (instructions, label_locations) = parser.first_pass();
         assert_eq!(
-            parser.second_pass(instructions, label_locations),
+            Assembler::second_pass(instructions, &label_locations),
             vec![0xa9, 0x06, 0x4a, 0x90, 0x03, 0xa9, 0x00, 0x00, 0xa9, 0x01, 0x00]
         );
     }
+    #[test] 
+    fn parses_offsets() {
+        let contents = String::from(
+            "
+            START:
+            LDA #1
+            CMP #1
+            BEQ START
+            "
+        );
+
+        let mut parser = Assembler::from_string(contents);
+        let (instructions, label_locations) = parser.first_pass();
+        let bytes = Assembler::second_pass(instructions, &label_locations);
+        assert_eq!(
+            bytes,
+            vec![0xa9,0x01,0xc9,0x01,0xf0,0xfa]
+        );
+    }
+
+
+    #[test]
+fn moves_between_registers() {
+    let contents = String::from(
+        "
+        LDA #$42
+        TAX
+        TAY
+        TXA
+        TYA
+        TSX
+        TXS
+        BRK
+        "
+    );
+
+    let mut parser = Assembler::from_string(contents);
+    let (instructions, label_locations) = parser.first_pass();
+    let bytes = Assembler::second_pass(instructions, &label_locations);
+    assert_eq!(
+        bytes,
+        vec![0xA9, 0x42,0xAA,0xA8, 0x8A, 0x98,0xBA, 0x9A, 0x00,]
+    );
+}
+
 
     fn detects_addressing_modes() {
         let immediate = String::from("LDA #$2A");
