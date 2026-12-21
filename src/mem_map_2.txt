@@ -1,3 +1,4 @@
+The TIA addresses start at the very beginning: $0000 to $03f which is from 0 to 63 in decimal..
 ***************************************************
 * $0000-$003F = TIA Addresses $00-$3F (zero page) *
 * ----------------------------------------------- *
@@ -9,7 +10,7 @@
 *     z = {0, 4}                                  *
 *                                                 *
 ***************************************************
-
+And 128 to 255 is the actual ram.. Note how we are missing the addresses between the two here, mem_map_1 explains how $0040-$007F are basically a mirror of $0000-$003f. 
 **************************************
 * $0080-$00FF = RIOT RAM (zero page) *
 * ---------------------------------- *

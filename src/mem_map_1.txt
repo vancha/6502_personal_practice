@@ -1,3 +1,5 @@
+If you read through this file, the patterns seems to be (ttr,ttr,ttrrrr,ttrrrr,ttr,ttr,ttrrrr,ttrrrr,ttr,ttr.. etc etc)
+
 $0000-$003F = TIA Addresses $00-$3F   (zero page)
 $0040-$007F = TIA Addresses $00-$3F   (mirror)
 $0080-$00FF = RIOT RAM                (zero page)
