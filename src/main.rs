@@ -602,10 +602,9 @@ impl Assembler {
             result.push(operation.opcode);
             //if there is an operand, we can check if it still needs resolving, or if we can push it to the result as is.
             match &operation.operand {
-                //this stores the *distance* to the label,
                 Some(Operand::RelativeLabel(label)) => {
                     //this points to the length including the opcode, but we want to add one for the operand were about to add
-                    let current_location: usize = (result.len() + 1).try_into().unwrap();
+                    let current_location: isize = (result.len() + 1).try_into().unwrap();
                     let target_location =
                         &label_locations.get(format!("{label}:").as_str()).unwrap();
                     //@TODO: this offset needs to actually be verified... if it does not fall
@@ -621,9 +620,8 @@ impl Assembler {
                         },
 
                     };*/
-                    let offset = (**target_location  - current_location ) as u8;
+                    let offset = (**target_location as isize  - current_location ) as u8;
                     result.push(offset);
-                    //please fix this aweful code.. at least it works..
                 }
                 //Do i need to know if this is a word in size or a byte? or is an absolute address always a word?
                 //also it seems this "label" thing refers to an operand..
